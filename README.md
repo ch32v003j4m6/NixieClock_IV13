@@ -41,6 +41,10 @@ pio run --target upload --upload-port /dev/ttyACM1
 pio run --target upload --upload-port iv13-clock.local
 ```
 
+### Таблица разделов
+
+Используется `min_spiffs.csv`: два раздела прошивки по 1.875 МБ (для OTA) и 128 КБ под LittleFS. Таблицу разделов нельзя сменить по OTA — при переходе со стандартной таблицы один раз прошейте по USB прошивку и файловую систему (`upload_protocol = esptool`, затем `pio run -t upload -t uploadfs`). LittleFS при этом форматируется: заранее сохраните настройки (`http://iv13-clock.local/setting.dat`) и положите файл в `data/` перед `uploadfs` (не коммитьте его — там пароли). Данные WiFi в NVS сохраняются.
+
 ### Зависимости
 
 Библиотеки подключаются автоматически через `lib_deps` в `platformio.ini`:

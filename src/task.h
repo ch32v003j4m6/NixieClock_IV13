@@ -5,6 +5,8 @@ void Task0(void * pvParameters) {
   for (;;) {
     //каждые 5 минут получаем новые значения BTC и ETH 
     //ограничение бесплатного ключа api не более 330 запросов в сутки.
+    // Пока время не получено от NTP — повторяем каждые 2 с (а не раз в 5 минут)
+    if (!time_synced) TimeUpdate();
     if (cryptoCount >= 5) { 
       ConnectionToServices();
       cryptoCount=0;
@@ -13,7 +15,8 @@ void Task0(void * pvParameters) {
     if (minsCount >= 30) {
       minsCount = 0;
     }
-    vTaskDelay(10000); //Запускаем данную задачу только 1 раз в секунду. Иначе перезагрузка ESP Почему????
+    // Пауза обязательна: без неё задача не отдаёт ядро 0 задаче простоя и срабатывает watchdog
+    vTaskDelay(pdMS_TO_TICKS(time_synced ? 10000 : 2000));
   }
 
 }
@@ -47,72 +50,14 @@ void Task1(void * pvParameters) {
       bmehumudity = bme.readHumidity();
       }
       if (bme_ok && bmetemperature != 0 && bmehumudity != 0) {
-        byte j = 7;
-        while (j <= 10) {
-          SensorsAutoShow[j] = ""; //очистка
-          SensorsDisplay[j] = ""; //очистка
-          j++;
-        }
-
-        SensorsAutoShow[7] += ",";
-        //SensorsAutoShow[7]+="bme280 ";
-        SensorsAutoShow[7] += bmetemperature;
-        SensorsAutoShow[7] += "*"; // '*' рисуется как знак градуса; "°" в UTF-8 занимал 2 индикатора
-
-        SensorsAutoShow[8] += ",";
-        //SensorsAutoShow[8]+="bme280 ";
-        SensorsAutoShow[8] += bmepressure;
-        SensorsAutoShow[8] += "mHg";
-
-        SensorsAutoShow[9] += ",";
-        //SensorsAutoShow[9]+="bme280 ";
-        SensorsAutoShow[9] += bmehumudity;
-        SensorsAutoShow[9] += "%";
-
-        SensorsAutoShow[10] += ",";
-        //SensorsAutoShow[10]+="bme280 ";
-        SensorsAutoShow[10] += altitude;
-        SensorsAutoShow[10] += "M";
-
-        SensorsDisplay[7] += ",";
-        SensorsDisplay[7] += bmetemperature;
-        SensorsDisplay[7] += "°";
-
-        SensorsDisplay[8] += ",";
-        SensorsDisplay[8] += bmepressure;
-        SensorsDisplay[8] += "mHg";
-
-        SensorsDisplay[9] += ",";
-        SensorsDisplay[9] += bmehumudity;
-        SensorsDisplay[9] += "%";
-
-        SensorsDisplay[10] += ",";
-        SensorsDisplay[10] += altitude;
-        SensorsDisplay[10] += "M";
+        xSemaphoreTake(srcMutex, portMAX_DELAY);
+        SensorsAutoShow[SRC_BME_T] = String(bmetemperature) + "*"; // '*' рисуется как знак градуса
+        SensorsAutoShow[SRC_BME_P] = String(bmepressure) + "mHg";
+        SensorsAutoShow[SRC_BME_H] = String(bmehumudity) + "%";
+        SensorsAutoShow[SRC_BME_ALT] = String(altitude) + "M";
+        xSemaphoreGive(srcMutex);
       }
-      /*  
-
-           Serial.print(" vemlvalue: "); Serial.println(vemlvalue); 
-           Serial.print(" lux: "); Serial.println(veml.readLux()); 
-           Serial.print(" PWMvalue: "); Serial.println(brightnessIV13); 
-           Serial.print("Temp C*: "); Serial.println(bmetemperature);
-      */
-      //Serial.println(brightnessIV13);
-
-      SensorsAutoShowSelect2 = "";
-      SensorsAutoShowSelect = "";
-      byte k = 0;
-      while (k <= 13) {
-        SensorsAutoShowSelect2 += SensorsAutoShow[k];
-        SensorsAutoShowSelect += SensorsDisplay[k];
-        k++;
-      }
-
-      byte f = 0;
-      while (f <= 13) {
-        //Serial.println(SensorsDisplay[f]);
-        f++;
-      }
+      buildSourceLists(); // списки источников для автопоказа и веб-интерфейса
     }
 
     if (!ap_show_scroll) {

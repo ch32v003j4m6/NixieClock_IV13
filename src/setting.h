@@ -48,6 +48,8 @@ void log_add(char level, const char* fmt, ...) {
   Serial.printf("[%lu] %c: %s\n", now, level, buf);
 }
 
+#define BRIGHT_MAX_LEVELS 8 // максимум уровней яркости в веб-интерфейсе
+
 //*******************Переменные которые будут храниться в памяти
 struct Data {
   char ssid[40];
@@ -69,11 +71,20 @@ struct Data {
   byte nrd_type_sensor[6];
   byte autoshow_min, autoshow_slots, autoshow_select[6], autoshow_select_sec[7], autoshow_animations_select;
   byte anim_change = 0;
+  // --- v3: яркость индикаторов по датчику освещённости ---
+  byte bright_auto;                         // 1 — по датчику, 0 — ручная
+  byte bright_manual;                       // ручная яркость, %
+  byte bright_levels;                       // число уровней (2..BRIGHT_MAX_LEVELS)
+  byte bright_hyst;                         // гистерезис переключения уровней, %
+  uint16_t bright_lux[BRIGHT_MAX_LEVELS];   // нижняя граница уровня, лк (у первого всегда 0)
+  byte bright_pct[BRIGHT_MAX_LEVELS];       // яркость уровня, % (100 — максимум)
    
 };
-// Размер Data до расширения pass (v1). Новая структура длиннее ровно на 44 байта
-#define DATA_V1_SIZE 432
-static_assert(sizeof(Data) == DATA_V1_SIZE + 44, "Data layout changed: update migration in setup.h");
+// Размеры Data прошлых версий (для миграции в setup.h)
+#define DATA_V1_SIZE 432  // pass[20]
+#define DATA_V2_SIZE 476  // pass[64]
+#define DATA_V3_SIZE 504  // + настройки яркости
+static_assert(sizeof(Data) == DATA_V3_SIZE, "Data layout changed: update migration in setup.h");
 Data mydata;
 FileData data(&LittleFS, "/setting.dat", 'B', &mydata, sizeof(mydata));
 
@@ -86,6 +97,9 @@ TaskHandle_t Task_1;
 // Определение NTP-клиента для получения времени
 WiFiUDP ntpUDP;
 NTPClient timeClient(ntpUDP,mydata.NTPserver, mydata.GMT);//"pool.ntp.org"
+bool time_synced = false;          // время получено от NTP (до этого на индикаторах прочерки)
+bool ntp_begun = false;
+SemaphoreHandle_t ntpMutex = NULL; // NTPClient вызывается из обеих задач
 
 
 const char* SYMBOLBTC = "BTC";
@@ -111,19 +125,6 @@ const int PWM_RESOLUTION = 8; // Мы будем использовать то �
 // Максимальное значение рабочего цикла, основанное на разрешении ШИМ (будет 255, если разрешение составляет 8 бит)
 const int MAX_DUTY_CYCLE = (int)(pow(2, PWM_RESOLUTION) - 1);
 const int LED_OUTPUT_PIN = 16;
-
-typedef struct {
-   const uint16_t min;
-   const uint16_t max;
-} Range;
-
-#define num_ranges 6
-
-//Диапазон значений VEML7700
-Range lux_ranges[num_ranges] = {{0, 12},{15, 47},{50, 97},{100, 297},{300, 697},{700, 50000}};
-//Значения яркости индикаторов ИВ-13
-//uint8_t brigh_values[num_ranges] = {20, 40, 80, 150, 200, 255};
-uint8_t brigh_values[num_ranges] = {230, 205, 160, 100, 50, 0};
 
 byte second, minute, hour,newsecond, newminute, newhour, dayOfWeek, day, dayOfMonth, month, year, minsCount, hourCount, cryptoCount;
 boolean updateCrypto = true;  
@@ -215,13 +216,38 @@ char textbuffer[7]="";//6 символов и нулевой байт
 char buffer[7]="";//6 символов и нулевой байт
 String lost= "WIFI lost please connect to 192-168-4-1      ";
 //String SensorsNarodMon[20];
-String SensorsAutoShow[20];
-String SensorsDisplay[20];
-String SensorsDisplayBme[3];
-String SensorsDisplayOp[3];
-String SensorsDisplayNarod[3];
-String SensorsAutoShowSelect;
-String SensorsAutoShowSelect2;
+// Источники данных для автопоказа — фиксированные позиции в SensorsAutoShow[]
+#define SRC_BTC     0
+#define SRC_ETH     1
+#define SRC_USDRUB  2
+#define SRC_BME_T   3
+#define SRC_BME_P   4
+#define SRC_BME_H   5
+#define SRC_BME_ALT 6
+#define SRC_OWM_T   7
+#define SRC_OWM_P   8
+#define SRC_OWM_H   9
+#define SRC_NAROD   10   // далее до NAROD_MAX датчиков narodmon.ru
+#define NAROD_MAX   8
+const char* SRC_NAMES[SRC_NAROD] = {"BTC","ETH","USD/RUB","BME280 t","BME280 P","BME280 H","BME280 alt","OWM t","OWM P","OWM H"};
+String SensorsAutoShow[SRC_NAROD + NAROD_MAX]; // строки для индикаторов (до 6 символов)
+String SensorsAutoShowSelect;   // подписи для списка в веб-интерфейсе
+String SensorsAutoShowSelect2;  // значения для индикаторов (индексы совпадают с подписями)
+
+// Датчики narodmon.ru, найденные автоматически
+enum { NK_OTHER = 0, NK_TEMP, NK_HUM, NK_PRESS, NK_SIGNAL };
+struct NarodSensor {
+  uint32_t id;
+  byte type;
+  float value;
+  char name[32];
+  char unit[12];
+};
+NarodSensor narod_sensors[NAROD_MAX];
+byte narod_count = 0;
+char narod_status[64] = "";    // ошибка последнего запроса (пусто — ОК)
+char narod_dev_name[40] = "";
+SemaphoreHandle_t srcMutex = NULL;  // защита данных источников: пишет Task0, читает Task1
 
 String WiFI_List;
 char WiFI_ssid;
@@ -244,7 +270,13 @@ timerMinim DotRandomTimer(60000);//Таймер для переключение 
 timerMinim mooveNixie(100);//движение массива
 
 int vemlvalue, vemllux;
-uint8_t prev_brigh_value=0;
+bool veml_ok = false;              // датчик VEML7700 найден
+byte bright_level = 0;             // текущий уровень яркости (индекс)
+byte bright_target_pct = 100;      // целевая яркость, %
+int bright_duty = -1;              // текущая скважность ШИМ (-1 — ещё не задана)
+bool bright_preview = false;       // предпросмотр яркости при настройке уровня
+uint32_t bright_preview_start = 0;
+byte bright_preview_pct = 0;
 
 int bmevalue, bmehumudity, bmepressure, bmetemperature, altitude;
 int  oppressure, ophumidity, optemperature, narodpressure, narodhumidity, narodtemperature;
@@ -283,4 +315,4 @@ byte seg_current[6];
 byte seg_target[6];
 bool seg_inited = false;
 uint8_t getCharCode(char symb);
-/////////////////////////
+/////////////////////////

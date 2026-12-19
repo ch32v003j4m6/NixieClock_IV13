@@ -10,7 +10,7 @@ void build() {
   GP.IMAGE("/iv13.jpg","100%");
   GP.HR(); //разделительная линия 
   //динамическое обновленеие данных на странице из переменных
-  GP.UPDATE("temperature,humudity,pressure,altitude,lux,optemp,ophum,oppres,usdrub,btc,eth,sens0,sens1,sens2,sens3,lg");
+  GP.UPDATE("temperature,humudity,pressure,altitude,lux,optemp,ophum,oppres,usdrub,btc,eth,lg,blvl,bpct");
   //Кликабельный страницы с обновлением
   GP.NAV_TABS_LINKS("/,/setting,/info,/firmware,/log", TAB_LINKS_NAMES[mydata.lng], GP_BLUE);
 
@@ -60,15 +60,27 @@ void build() {
     GP.BREAK();
     M_BOX(GP_CENTER, GP.LABEL(SETTING_NAROD_SENSORS_LABEL[mydata.lng]););
     GP.HR();
-    //GP.SPINNER(имя, значение, мин, макс, шаг, знаков, цвет, ширина, откл);  // + режим "только чтение" - true [bool] (умолч. false)
-    //Прототип: GP.SPINNER("", 0, NAN, NAN, 1, 0, GP_GREEN, "", 0); GP.NUMBER("sens0_narod", "", mydata.nrd_sens0, "60px", false);
-    M_BOX(GP_LEFT, GP.LABEL("", "sens0"); M_BOX(GP_RIGHT, GP.SELECT("type_sensor0", SETTING_NAROD_SENSORS[mydata.lng], mydata.nrd_type_sensor[0], 0, 0, 1); GP.SPINNER("sens0_narod", mydata.nrd_sens[0], 0, 20, 1, 0, GP_BLUE, "40px", 0);););
-    M_BOX(GP_LEFT, GP.LABEL("", "sens1"); M_BOX(GP_RIGHT, GP.SELECT("type_sensor1", DATA_TYPE_SENSOR, mydata.nrd_type_sensor[1], 0, 0, 1); GP.SPINNER("sens1_narod", mydata.nrd_sens[1], 0, 20, 1, 0, GP_BLUE, "40px", 0);););
-    M_BOX(GP_LEFT, GP.LABEL("", "sens2"); M_BOX(GP_RIGHT, GP.SELECT("type_sensor2", DATA_TYPE_SENSOR, mydata.nrd_type_sensor[2], 0, 0, 1); GP.SPINNER("sens2_narod", mydata.nrd_sens[2], 0, 20, 1, 0, GP_BLUE, "40px", 0);););
-    M_BOX(GP_LEFT, GP.LABEL("", "sens3"); M_BOX(GP_RIGHT, GP.SELECT("type_sensor3", DATA_TYPE_SENSOR, mydata.nrd_type_sensor[3], 0, 0, 1); GP.SPINNER("sens3_narod", mydata.nrd_sens[3], 0, 20, 1, 0, GP_BLUE, "40px", 0);););
-    //M_BOX(GP_LEFT, GP.LABEL(SETTING_NAROD_SENSOR_1[mydata.lng]); GP.LABEL(" ", "sens0"); GP.LABEL("°C"); M_BOX(GP_RIGHT, GP.SPINNER("sens0_narod", mydata.nrd_sens0, 0, 20, 1, 0, GP_BLUE, "50px", 0); ); );
-    //M_BOX(GP_LEFT, GP.LABEL(SETTING_NAROD_SENSOR_2[mydata.lng]); GP.LABEL(" ", "sens1"); GP.LABEL("%"); M_BOX(GP_RIGHT, GP.SPINNER("sens1_narod", mydata.nrd_sens1, 0, 20, 1, 0, GP_BLUE, "50px", 0);); );
-    //M_BOX(GP_LEFT, GP.LABEL(SETTING_NAROD_SENSOR_3[mydata.lng]); GP.LABEL(" ", "sens2"); GP.LABEL("mmHg"); M_BOX(GP_RIGHT, GP.SPINNER("sens2_narod", mydata.nrd_sens2, 0, 20, 1, 0, GP_BLUE, "50px", 0);); );
+    if (!mydata.NarodmoonApi[0] || !mydata.NarodmoonID[0]) {
+      M_BOX(GP_CENTER, GP.LABEL(NAROD_NOT_SET[mydata.lng]););
+    } else {
+      // датчики найдены автоматически (getNarod), тип определён по коду type / единице
+      xSemaphoreTake(srcMutex, portMAX_DELAY);
+      // M_BOX раскрывается в несколько операторов — нужны фигурные скобки
+      if (narod_dev_name[0]) { M_BOX(GP_CENTER, GP.LABEL(narod_dev_name);); }
+      if (narod_status[0]) { M_BOX(GP_CENTER, GP.LABEL(narod_status, "", GP_RED);); }
+      else if (!narod_count) { M_BOX(GP_CENTER, GP.LABEL(NAROD_NONE[mydata.lng]);); }
+      for (byte i = 0; i < narod_count; i++) {
+        const NarodSensor& s = narod_sensors[i];
+        M_BOX(GP_LEFT,
+          GP.LABEL(s.name);
+          M_BOX(GP_RIGHT,
+            GP.LABEL(NAROD_KIND_NAMES[mydata.lng][narodKind(s.type, s.unit)]);
+            GP.LABEL(narodWebValue(s), "", GP_BLUE);
+          );
+        );
+      }
+      xSemaphoreGive(srcMutex);
+    }
     M_BOX(GP_CENTER, GP.BUTTON_MINI("narod_btn", SETTING_NAROD_SYNC_BTN[mydata.lng], "", GP_BLUE, "", 0, 1););
     GP.BLOCK_END();
     //******************************************Выбор Языка***********************************************************
@@ -144,11 +156,42 @@ void build() {
       GP.BLOCK_END();
     }
 
-    //Блок для вывода VEML7700
+    //Блок яркости индикаторов и датчика освещённости VEML7700
+    if (sortBrightLevels()) data.updateNow();  // порядок уровней по порогу перед выводом
     GP.BLOCK_THIN_BEGIN();
-    M_BOX(GP_CENTER, GP.LABEL("VEML7700"););
+    M_BOX(GP_CENTER, GP.LABEL(BRIGHT_TITLE[mydata.lng]););
     GP.HR();
-    M_BOX(GP_LEFT, GP.LABEL("LUX:"); GP.LABEL(" ", "lux"); GP.BREAK(););
+    if (veml_ok) {
+      M_BOX(GP_LEFT, GP.LABEL("VEML7700:"); GP.LABEL(" ", "lux"); GP.LABEL(BRIGHT_LUX_UNIT[mydata.lng]););
+    } else {
+      M_BOX(GP_LEFT, GP.LABEL(BRIGHT_NO_SENSOR[mydata.lng]););
+    }
+    M_BOX(GP_LEFT, GP.LABEL(BRIGHT_NOW[mydata.lng]); GP.LABEL(" ", "blvl"); GP.LABEL("—"); GP.LABEL(" ", "bpct"); GP.LABEL("%"););
+    GP.HR();
+    M_BOX(GP_LEFT, GP.LABEL(BRIGHT_AUTO[mydata.lng]); M_BOX(GP_RIGHT, GP.SWITCH("br_auto", mydata.bright_auto, GP_BLUE);););
+    M_BOX(GP_LEFT, GP.LABEL(BRIGHT_MANUAL[mydata.lng]); M_BOX(GP_RIGHT, GP.SLIDER("br_man", mydata.bright_manual, 0, 100, 1, 0, GP_BLUE);););
+    GP.HR();
+    M_BOX(GP_CENTER, GP.LABEL(BRIGHT_LEVELS_LABEL[mydata.lng]););
+    for (byte i = 0; i < mydata.bright_levels; i++) {
+      char nm[12];
+      snprintf(nm, sizeof(nm), "%d:", i + 1);
+      M_BOX(GP_LEFT,
+        GP.LABEL(nm);
+        snprintf(nm, sizeof(nm), "bl%d", i);
+        GP.NUMBER(nm, "", mydata.bright_lux[i], "70px", i == 0);  // у первого уровня порог всегда 0
+        snprintf(nm, sizeof(nm), "bp%d", i);
+        GP.SLIDER(nm, mydata.bright_pct[i], 0, 100, 1, 0, GP_BLUE);
+        if (i > 0 && mydata.bright_levels > 2) {
+          snprintf(nm, sizeof(nm), "brm%d", i);
+          GP.BUTTON_MINI(nm, "✕", "", GP_RED, "20px", 0, 1);
+        }
+      );
+    }
+    if (mydata.bright_levels < BRIGHT_MAX_LEVELS) {
+      GP.BUTTON_MINI("br_add", BRIGHT_ADD[mydata.lng], "", GP_BLUE, "90px", 0, 1);
+      GP.BREAK();
+    }
+    M_BOX(GP_LEFT, GP.LABEL(BRIGHT_HYST[mydata.lng]); M_BOX(GP_RIGHT, GP.SPINNER("br_hyst", mydata.bright_hyst, 0, 50, 1, 0, GP_BLUE, "50px", 0);););
     GP.BLOCK_END();
 
     //Блок настроек автопоказа
@@ -163,7 +206,7 @@ void build() {
       M_BOX(GP_LEFT,
         GP.LABEL(buf);
         snprintf(buf, sizeof(buf), "sa%d", i);
-        GP.SELECT(buf, SensorsAutoShowSelect2, mydata.autoshow_select[i], 0, 0, 1);
+        GP.SELECT(buf, SensorsAutoShowSelect, mydata.autoshow_select[i], 0, 0, 1);  // подписи; значения — в SensorsAutoShowSelect2 с теми же индексами
         M_BOX(GP_RIGHT,
           snprintf(buf, sizeof(buf), "se%d", i);
           GP.SPINNER(buf, mydata.autoshow_select_sec[i + 1], 0, 30, 1, 0, GP_BLUE, "50px", 0);
@@ -213,7 +256,7 @@ void action(GyverPortal & p) {
     }
   if (ui.click()) {
     if (ui.click("rst")) ESP.restart(); //Перезагрузка по кнопке.
-    if (ui.click("sntp_btn")) NTPClientUpdate(); //Синхранизация NTP сервера
+    if (ui.click("sntp_btn")) NTPClientUpdate(true); //Синхронизация с NTP сервером (принудительно)
     //Синхранизация OP сервера
     if (ui.click("op_btn")) {
       //если есть ключь API и гоород
@@ -245,15 +288,11 @@ void action(GyverPortal & p) {
     if (ui.clickStr("ct", mydata.owCity, sizeof(mydata.owCity)));
     if (ui.clickStr("api_narod", mydata.NarodmoonApi, sizeof(mydata.NarodmoonApi))) {
       md5(mydata.NarodmoonApi);
-      Serial.println(mydata.NarodmoonApiMD5);
+      getTemp2(1); // сразу ищем датчики с новым ключом
       //Serial.println(md5str);    
     }
     //if (ui.clickStr("md5_narod", mydata.NarodmoonApiMD5));
-    if (ui.clickStr("id_narod", mydata.NarodmoonID, sizeof(mydata.NarodmoonID)));
-    if (ui.clickInt("sens0_narod", mydata.nrd_sens[0]));
-    if (ui.clickInt("sens1_narod", mydata.nrd_sens[1]));
-    if (ui.clickInt("sens2_narod", mydata.nrd_sens[2]));
-    if (ui.clickInt("sens3_narod", mydata.nrd_sens[3]));
+    if (ui.clickStr("id_narod", mydata.NarodmoonID, sizeof(mydata.NarodmoonID))) getTemp2(1); // сразу ищем датчики
 
     if (ui.clickInt("autoshow_sec", mydata.autoshow_min));
     for (byte i = 0; i < mydata.autoshow_slots; i++) {
@@ -285,10 +324,6 @@ void action(GyverPortal & p) {
      // int num = GPinList(const String& s, const String& list);
         strlcpy(mydata.ssid, GPlistIdx(WiFI_List, scan_list_idx).c_str(), sizeof(mydata.ssid));
   }
-    if (ui.click("type_sensor0")) mydata.nrd_type_sensor[0] = ui.getInt("type_sensor0");
-    if (ui.click("type_sensor1")) mydata.nrd_type_sensor[1] = ui.getInt("type_sensor1");
-    if (ui.click("type_sensor2")) mydata.nrd_type_sensor[2] = ui.getInt("type_sensor2");
-    if (ui.click("type_sensor3")) mydata.nrd_type_sensor[3] = ui.getInt("type_sensor3");
 
     for (byte i = 0; i < mydata.autoshow_slots; i++) {
       char buf[16];
@@ -309,6 +344,41 @@ void action(GyverPortal & p) {
       mydata.autoshow_slots++;
       mydata.autoshow_select[mydata.autoshow_slots - 1] = 0;
       mydata.autoshow_select_sec[mydata.autoshow_slots] = 10;
+    }
+
+    //******** Яркость индикаторов ********
+    if (ui.clickInt("br_auto", mydata.bright_auto));
+    if (ui.click("br_man")) {
+      mydata.bright_manual = constrain(ui.getInt("br_man"), 0, 100);
+      if (mydata.bright_auto && veml_ok) startBrightPreview(mydata.bright_manual);
+    }
+    if (ui.click("br_hyst")) mydata.bright_hyst = constrain(ui.getInt("br_hyst"), 0, 50);
+    for (byte i = 0; i < mydata.bright_levels; i++) {
+      char nm[12];
+      snprintf(nm, sizeof(nm), "bl%d", i);
+      if (i > 0 && ui.click(nm)) mydata.bright_lux[i] = constrain(ui.getInt(nm), 0, 65535);
+      snprintf(nm, sizeof(nm), "bp%d", i);
+      if (ui.click(nm)) {
+        mydata.bright_pct[i] = constrain(ui.getInt(nm), 0, 100);
+        startBrightPreview(mydata.bright_pct[i]);  // 3 с показать выбранную яркость
+      }
+      snprintf(nm, sizeof(nm), "brm%d", i);
+      if (i > 0 && mydata.bright_levels > 2 && ui.click(nm)) {
+        for (byte j = i; j < mydata.bright_levels - 1; j++) {
+          mydata.bright_lux[j] = mydata.bright_lux[j + 1];
+          mydata.bright_pct[j] = mydata.bright_pct[j + 1];
+        }
+        mydata.bright_levels--;
+        if (bright_level >= mydata.bright_levels) bright_level = mydata.bright_levels - 1;
+        break;
+      }
+    }
+    if (ui.click("br_add") && mydata.bright_levels < BRIGHT_MAX_LEVELS) {
+      byte n = mydata.bright_levels;
+      uint32_t last = mydata.bright_lux[n - 1];
+      mydata.bright_lux[n] = (uint16_t)min<uint32_t>(last ? last * 2 : 10, 65535);
+      mydata.bright_pct[n] = mydata.bright_pct[n - 1];
+      mydata.bright_levels++;
     }
 
     if (ui.click("timeZone")) {
@@ -344,36 +414,17 @@ void action(GyverPortal & p) {
     // 1. ищем, какой компонент запрашивает обновление
     // и вручную отправляем рандомное значение 
 
-    if (ui.update("sens0")) {
-      // String updbuffer=""; 
-      //updbuffer+=SensorsNarodMon[mydata.nrd_sens[0]];
-      //updbuffer.remove(0,4);
-      ui.answer(SensorsDisplay[0]);
-    } //myString.
-    if (ui.update("sens1")) {
-      //String updbuffer=""; 
-      //updbuffer+=SensorsNarodMon[mydata.nrd_sens[1]];
-      //updbuffer.remove(0,4);
-      ui.answer(SensorsDisplay[1]);
-    } //myString.
-    if (ui.update("sens2")) {
-      //String updbuffer=""; 
-      //updbuffer+=SensorsNarodMon[mydata.nrd_sens[2]];
-      //updbuffer.remove(0,4);
-      ui.answer(SensorsDisplay[2]);
-    } //myString.
-    if (ui.update("sens3")) {
-      //String updbuffer=""; 
-      //updbuffer+=SensorsNarodMon[mydata.nrd_sens[3]];
-      //updbuffer.remove(0,4);
-      ui.answer(SensorsDisplay[3]);
-    } //myString.
     if (ui.update("lg")) ui.answer(mydata.ssid);
     if (ui.update("temperature")) ui.answer(bmetemperature);
     if (ui.update("humudity")) ui.answer(bmehumudity);
     if (ui.update("pressure")) ui.answer(bmepressure);
     if (ui.update("altitude")) ui.answer(altitude);
     if (ui.update("lux")) ui.answer(vemllux);
+    if (ui.update("blvl")) {
+      if (mydata.bright_auto && veml_ok) ui.answer(bright_level + 1);
+      else ui.answer(String("-"));
+    }
+    if (ui.update("bpct")) ui.answer(bright_target_pct);
     if (ui.update("optemp")) ui.answer(optemperature);
     if (ui.update("ophum")) ui.answer(ophumidity);
     if (ui.update("oppres")) ui.answer(oppressure);

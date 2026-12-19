@@ -20,13 +20,27 @@ uint8_t getCharCode(char symb) {
   return pgm_read_byte(_segCharMap + (symb - 32));
 }
 
-void TimeUpdate() {
-  timeClient.update();
-  if (timeClient.getHours() > 0 || (timeClient.getMinutes() > 0 && timeClient.getSeconds() > 0)) {
+// Синхронизация с NTP. Время меняем только при настоящем ответе сервера
+// (раньше при неудачном запросе выставлялось время эпохи 0 + часовой пояс, напр. 07:00).
+// force — запросить сервер, даже если интервал обновления ещё не прошёл.
+bool TimeUpdate(bool force = false) {
+  if (WiFi.status() != WL_CONNECTED) return false;
+  if (ntpMutex) xSemaphoreTake(ntpMutex, portMAX_DELAY);
+  if (!ntp_begun) { timeClient.begin(); ntp_begun = true; }
+  bool ok = (force || !time_synced) ? timeClient.forceUpdate() : timeClient.update();
+  // защита от мусорного пакета: UTC должно быть позже 2023 года
+  if (ok && timeClient.getEpochTime() - 3600L * mydata.GMT < 1700000000UL) ok = false;
+  if (ok) {
     hour = timeClient.getHours();
     minute = timeClient.getMinutes();
     second = timeClient.getSeconds();
   }
+  if (ntpMutex) xSemaphoreGive(ntpMutex);
+  if (ok && !time_synced) {
+    time_synced = true;
+    log_add('I', "NTP time %02d:%02d:%02d", hour, minute, second);
+  }
+  return ok;
 }
 void ValueTempUpdate() {
   if (mydata.displaytemperature == 0) TempValue = bmetemperature;
@@ -34,16 +48,18 @@ void ValueTempUpdate() {
   if (mydata.displaytemperature == 2) TempValue = optemperature;
 }
 //обновляем часовой пояс 
-void NTPClientUpdate() {
+void NTPClientUpdate(bool force = false) {
   timeClient.setPoolServerName(mydata.NTPserver);
   timeClient.setTimeOffset(3600 * mydata.GMT);
-  TimeUpdate();
+  TimeUpdate(force);
 }
 
 String httpGETRequest(const char * serverName) {
   HTTPClient http;
   String a;
   http.begin(serverName);
+  http.setConnectTimeout(5000); // не висеть ~20 с, если сервис недоступен
+  http.setTimeout(5000);
   //if (!http.connected()) return a;
   int httpResponseCode = http.GET();
   
@@ -99,7 +115,6 @@ bool initWiFi() { //Функция инициализации wifi
     return false;
   }
 
-  ScanWiFi();
   // localIP.fromString(ip.c_str());
   // localGateway.fromString(gateway.c_str());
 
@@ -109,6 +124,8 @@ bool initWiFi() { //Функция инициализации wifi
       return false;
     }
   */
+  // Сканирование сетей (2–3 с) при загрузке больше не делаем: оно нужно только
+  // для списка в настройках — выполняется при неудачном подключении и по кнопке «Скан»
   WiFi.setAutoReconnect(true);
   WiFi.begin(mydata.ssid, mydata.pass);
   Serial.println("Подключаемся к WiFi...");
@@ -122,13 +139,13 @@ bool initWiFi() { //Функция инициализации wifi
       Serial.println("Ошибка подключения к WIFI");
       return false;
     }
+    delay(50);
   }
   ///WiFi.
   Serial.println(WiFi.localIP());
   return true;
 }
 void ConnectionToServices() {
-  timeClient.begin();
   NTPClientUpdate();
   if (strlen(mydata.owMapApiKey) > 0 && strlen(mydata.owCity) > 0) getTemp2(0);
   getCrypto();
@@ -138,12 +155,15 @@ void ConnectionToServices() {
 void WiFiConnect_APcreate() {
   if (initWiFi()) {
     Serial.println("WiFi успешно подключен");
-    //подключаемся к сервисам
-    ConnectionToServices();
+    // Сразу только время; погоду, курсы и narodmon Task0 запросит в фоне,
+    // чтобы индикаторы не ждали ~20 с окончания setup()
+    NTPClientUpdate(true);
+    cryptoCount = 5;
     ap_show_scroll = false;
   } else {
     // запускаем точку доступа если нет подключения
     Serial.println("WiFi не подключен, создаем точку");
+    ScanWiFi(); // список сетей для настройки через 13-AP
     // AP_STA: точка 13-AP для настройки + STA продолжает попытки подключения
     // (Task1 повторяет WiFi.begin и сам выключит точку, когда WiFi появится)
     WiFi.mode(WIFI_AP_STA);
@@ -208,6 +228,10 @@ void set_dec_buffer() {
 }
 
 void DisplayTimeUpdate() {
+  if (!time_synced) { // время ещё не получено — прочерки вместо неверного времени
+    strcpy(textbuffer, mydata.seconds_switch ? "------" : " ---- ");
+    return;
+  }
   if (mydata.seconds_switch) {
     sprintf_P(textbuffer, (PGM_P) F("%02d%02d%02d"), hour, minute, second);
   } else {
@@ -218,6 +242,36 @@ void DisplayTimeUpdate() {
     //sprintf_P(buffer,PSTR( "The column header is %S") ,(char)text2);
     sprintf_P(textbuffer, (PGM_P) F(" %02d%02d "), hour, minute);
   }
+}
+
+// Источник показывается в списке автопоказа?
+// Группы, которых нет (BME280 не найден, OWM не настроен), не показываются; narodmon — по числу найденных.
+bool srcIncluded(byte k) {
+  if (k >= SRC_BME_T && k <= SRC_BME_ALT) return bme_ok;
+  if (k >= SRC_OWM_T && k <= SRC_OWM_H) return mydata.owMapApiKey[0] && mydata.owCity[0];
+  if (k >= SRC_NAROD) return k - SRC_NAROD < narod_count;
+  return true;
+}
+
+// Собирает два выровненных списка: значения для индикаторов и подписи для веб-интерфейса.
+// Индекс 0 — «нет». Вызывается из Task1.
+void buildSourceLists() {
+  String vals, labels = "-";
+  xSemaphoreTake(srcMutex, portMAX_DELAY);
+  for (byte k = 0; k < SRC_NAROD + NAROD_MAX; k++) {
+    if (!srcIncluded(k)) continue;
+    vals += ',';
+    vals += SensorsAutoShow[k];
+    labels += ',';
+    if (k < SRC_NAROD) labels += SRC_NAMES[k];
+    else { labels += "NM "; labels += narod_sensors[k - SRC_NAROD].name; }
+    labels += ": ";
+    if (SensorsAutoShow[k].length()) { String v = SensorsAutoShow[k]; v.replace("*", "°"); labels += v; }
+    else labels += "—";
+  }
+  xSemaphoreGive(srcMutex);
+  SensorsAutoShowSelect2 = vals;
+  SensorsAutoShowSelect = labels;
 }
 
 void AutoShowUpdate(byte i) {
@@ -305,36 +359,93 @@ void UpdateDisplay() {
   CS_OFF_HSPI;
 }
 
-//Устанавливаем яркость индикаторов в зависимости от попадания значения датчика в диапазон
-uint8_t brigh_value_indi(uint16_t veml_value, Range lux_ranges[], uint8_t brigh_values[], uint8_t prev_brigh_value) {
-    for (byte i = 0; i < num_ranges; i++) {
-        if (veml_value >= lux_ranges[i].min && veml_value <= lux_ranges[i].max) {
-            return prev_brigh_value = brigh_values[i];
-        }
-    }
-    return prev_brigh_value; // если ни один диапазон не подошел возвращаем предыдущие
+//******************* Яркость индикаторов *******************
+// Значения по умолчанию — подобранные на глаз уровни из прежней жёсткой таблицы
+void setBrightDefaults() {
+  static const uint16_t lux[] = {0, 15, 50, 100, 300, 700};
+  static const byte pct[] = {10, 20, 37, 61, 80, 100};
+  mydata.bright_auto = 1;
+  mydata.bright_manual = 80;
+  mydata.bright_levels = 6;
+  mydata.bright_hyst = 10;
+  memset(mydata.bright_lux, 0, sizeof(mydata.bright_lux));
+  memset(mydata.bright_pct, 0, sizeof(mydata.bright_pct));
+  memcpy(mydata.bright_lux, lux, sizeof(lux));
+  memcpy(mydata.bright_pct, pct, sizeof(pct));
 }
 
+// Сортировка уровней по порогу (вызывается при построении страницы и загрузке).
+// В action() не сортируем, чтобы индексы полей на открытой странице не разъезжались.
+bool sortBrightLevels() {
+  bool changed = false;
+  for (byte i = 1; i < mydata.bright_levels; i++) {
+    for (byte j = i; j > 0 && mydata.bright_lux[j] < mydata.bright_lux[j - 1]; j--) {
+      uint16_t l = mydata.bright_lux[j]; mydata.bright_lux[j] = mydata.bright_lux[j - 1]; mydata.bright_lux[j - 1] = l;
+      byte p = mydata.bright_pct[j]; mydata.bright_pct[j] = mydata.bright_pct[j - 1]; mydata.bright_pct[j - 1] = p;
+      if (bright_level == j) bright_level = j - 1;
+      else if (bright_level == j - 1) bright_level = j;
+      changed = true;
+    }
+  }
+  if (mydata.bright_lux[0] != 0) { mydata.bright_lux[0] = 0; changed = true; }
+  return changed;
+}
+
+// Яркость в % -> скважность ШИМ на G (выход OE у TPIC6B595 активен низким: больше скважность — темнее)
+uint8_t pctToDuty(byte pct) {
+  if (pct > 100) pct = 100;
+  return 255 - (pct * 255 + 50) / 100;
+}
+
+// Выбор уровня по освещённости. Не зависит от порядка уровней в массиве.
+// Гистерезис: остаёмся на текущем уровне, пока lux в его полосе, расширенной на bright_hyst %.
+byte selectBrightLevel(int lux) {
+  byte n = mydata.bright_levels;
+  if (lux < 0) lux = 0;
+  byte best = 0;
+  for (byte i = 0; i < n; i++)
+    if ((uint32_t)lux >= mydata.bright_lux[i] && mydata.bright_lux[i] >= mydata.bright_lux[best]) best = i;
+  byte cur = bright_level;
+  if (cur >= n || cur == best) return best;
+  uint32_t h = mydata.bright_hyst;
+  uint32_t lo = mydata.bright_lux[cur];
+  uint32_t hi = UINT32_MAX;
+  for (byte i = 0; i < n; i++)
+    if (mydata.bright_lux[i] > lo && mydata.bright_lux[i] < hi) hi = mydata.bright_lux[i];
+  uint32_t l100 = (uint32_t)lux * 100;
+  bool above_lo = l100 >= lo * (100 - h);
+  bool below_hi = (hi == UINT32_MAX) || l100 < hi * (100 + h);
+  return (above_lo && below_hi) ? cur : best;
+}
+
+// Вызывается каждые 100 мс из Task1
 void AutoBrightness() {
-  vemllux = veml.readLux();
-  uint8_t bright_value = brigh_value_indi(vemllux, lux_ranges, brigh_values, prev_brigh_value);
-  prev_brigh_value = bright_value;
-  ledcWrite(PWM_CHANNEL, bright_value);
-  /*
-  vemlvalue = vemllux;
-  //Устанавливаем яркость IV13 (подбор на глаз) в зависимости от уровня освещения
-  //Так как яркость на нуметронах меняется не линейно, то меняем ее путем подбора
-  //int с = (a > b) ? 10 : -20;
-  //unsigned int brightnessIV13; 
-  if (vemlvalue > 900) brightnessIV13 = map(vemlvalue, 900, 1000, 99, 0);
-  if (vemlvalue < 899 && vemlvalue > 700) brightnessIV13 = map(vemlvalue, 700, 899, 199, 100); //brightnessIV13=100;//90%
-  if (vemlvalue < 699 && vemlvalue > 300) brightnessIV13 = map(vemlvalue, 300, 699, 249, 200); //brightnessIV13=250;//80%
-  if (vemlvalue < 299 && vemlvalue > 100) brightnessIV13 = map(vemlvalue, 100, 299, 499, 250); //brightnessIV13=500;//50%
-  if (vemlvalue < 99 && vemlvalue > 50) brightnessIV13 = map(vemlvalue, 50, 98, 599, 500); //brightnessIV13=600;//30%
-  if (vemlvalue < 49 && vemlvalue > 15) brightnessIV13 = map(vemlvalue, 15, 48, 749, 600); //brightnessIV13=750;//10%
-  if (vemlvalue < 14 && vemlvalue >= 0) brightnessIV13 = map(vemlvalue, 0, 14, 800, 750); //brightnessIV13=800;//5%
-  ledcWrite(PWM_CHANNEL, brightnessIV13); //brightnessIV13 = map(vemllux, 0, 800, 800, 0);
-  */
+  if (veml_ok) {
+    vemllux = veml.readLux();
+    if (vemllux < 0) vemllux = 0;
+    bright_level = selectBrightLevel(vemllux);
+  }
+  if (bright_preview && millis() - bright_preview_start > 3000) bright_preview = false;
+  byte pct;
+  if (bright_preview) pct = bright_preview_pct;                          // предпросмотр при настройке
+  else if (mydata.bright_auto && veml_ok) pct = mydata.bright_pct[bright_level];
+  else pct = mydata.bright_manual;
+  bright_target_pct = pct;
+  // Плавный переход: за шаг 1/4 оставшейся разницы (но не меньше 1)
+  int target = pctToDuty(pct);
+  if (bright_duty < 0) bright_duty = target;
+  else if (bright_duty != target) {
+    int d = (target - bright_duty) / 4;
+    if (d == 0) d = (target > bright_duty) ? 1 : -1;
+    bright_duty += d;
+  }
+  ledcWrite(PWM_CHANNEL, bright_duty);
+}
+
+void startBrightPreview(byte pct) {
+  bright_preview = true;
+  bright_preview_start = millis();
+  bright_preview_pct = pct;
 }
 
 void DisplayTime() {
@@ -355,4 +466,4 @@ void Task1(void * pvParameters);
 
 #include "webui.h"//Веб интерфейс
 #include "setup.h"//Настройки
-#include "task.h"//основная программа
+#include "task.h"//основная программа

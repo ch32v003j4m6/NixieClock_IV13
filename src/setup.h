@@ -21,6 +21,7 @@ int loadSettings() {
     size_t n = min((size_t)(size - 1), sizeof(mydata));
     if (f.read((uint8_t*)&mydata, n) == n) res = size - 1;
     if (res == DATA_V1_SIZE) migrateV1();
+    if (res == DATA_V1_SIZE || res == DATA_V2_SIZE) setBrightDefaults(); // в старом файле уровней яркости не было
   }
   f.close();
   return res;
@@ -42,12 +43,19 @@ void sanitizeSettings() {
   if (mydata.animdots > 2) mydata.animdots = 1;
   if (mydata.anim_change > 4) mydata.anim_change = 0;
   if (mydata.autoshow_slots > 6) mydata.autoshow_slots = 0;
+  if (mydata.bright_levels < 2 || mydata.bright_levels > BRIGHT_MAX_LEVELS) setBrightDefaults();
+  if (mydata.bright_hyst > 50) mydata.bright_hyst = 10;
+  if (mydata.bright_manual > 100) mydata.bright_manual = 80;
+  for (byte i = 0; i < BRIGHT_MAX_LEVELS; i++) if (mydata.bright_pct[i] > 100) mydata.bright_pct[i] = 100;
+  sortBrightLevels();
 }
 
 void setup() { 
   
   Serial.begin(115200);
   delay(2000);
+  srcMutex = xSemaphoreCreateMutex(); // до первых запросов к сервисам
+  ntpMutex = xSemaphoreCreateMutex();
   memset(log_entries, 0, sizeof(log_entries));
   log_write_idx = 0;
   log_count = 0;
@@ -86,6 +94,7 @@ void setup() {
     mydata.dots_switch = true;
     mydata.seconds_switch = false;
     for(int i=0; i<7; i++) mydata.dispset[i] = true;
+    setBrightDefaults();
     data.write();  // сохраняем значения по умолчанию (data.read() затирал их содержимым файла)
   }
 /*
@@ -139,9 +148,9 @@ void setup() {
   } else {
     Serial.println("BME280 not found");
   }
-  veml.begin();
-  Serial.print("lux: "); 
-  Serial.println(veml.readLux());
+  veml_ok = veml.begin();
+  if (veml_ok) log_add('I', "VEML7700 OK, lux %d", (int)veml.readLux());
+  else log_add('W', "VEML7700 not found, manual brightness");
 
   timerTIME.stop();
   mydata.display=0;
