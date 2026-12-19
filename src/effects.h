@@ -73,12 +73,12 @@ void SwitchEffects(){
       seg_anim_active = true;
       byte any = 0;
       for (byte i = 0; i < 6; i++){
-        byte pat = dec_buffer[i] & 0x7F;
+        byte pat = dec_buffer[i] & SEG_MASK;
         if (pat){
           any = 1;
-          byte bit = random(0, 7);
+          byte bit = random(1, 8);
           while (!(pat & (1 << bit))){
-            bit = random(0, 7);
+            bit = random(1, 8);
           }
           pat &= ~(1 << bit);
           dec_buffer[i] = pat;
@@ -98,7 +98,7 @@ void SwitchEffects(){
       if (!seg_inited){
         for (byte i = 0; i < 6; i++){
           seg_current[i] = 0;
-          seg_target[i] = getCharCode(textbuffer[i]) & 0x7F;
+          seg_target[i] = getCharCode(textbuffer[i]) & SEG_MASK;
           dec_buffer[i] = 0;
         }
         seg_inited = true;
@@ -108,9 +108,9 @@ void SwitchEffects(){
         if (seg_current[i] != seg_target[i]){
           done = 0;
           byte diff = seg_target[i] & ~seg_current[i];
-          byte bit = random(0, 7);
+          byte bit = random(1, 8);
           while (!(diff & (1 << bit))){
-            bit = random(0, 7);
+            bit = random(1, 8);
           }
           seg_current[i] |= (1 << bit);
           dec_buffer[i] = seg_current[i];

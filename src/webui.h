@@ -237,22 +237,19 @@ void action(GyverPortal & p) {
       ConnectionToServices(); //Синхронизируем время, погоду, крипту
 
     }
-    if (ui.clickStr("nameSens0", mydata.NameSensor[mydata.nrd_sens[0]]));
-    if (ui.clickStr("nameSens1", mydata.NameSensor[mydata.nrd_sens[1]]));
-    if (ui.clickStr("nameSens2", mydata.NameSensor[mydata.nrd_sens[2]]));
-    if (ui.clickStr("nameSens3", mydata.NameSensor[mydata.nrd_sens[3]]));
-    if (ui.clickStr("ntp", mydata.NTPserver));
-    if (ui.clickStr("lg", mydata.ssid));
-    if (ui.clickStr("ps", mydata.pass));
-    if (ui.clickStr("ap", mydata.owMapApiKey));
-    if (ui.clickStr("ct", mydata.owCity));
-    if (ui.clickStr("api_narod", mydata.NarodmoonApi)) {
+    // Длина обязательна: без неё GyverPortal делает strcpy без проверки и затирает соседние поля
+    if (ui.clickStr("ntp", mydata.NTPserver, sizeof(mydata.NTPserver)));
+    if (ui.clickStr("lg", mydata.ssid, sizeof(mydata.ssid)));
+    if (ui.clickStr("ps", mydata.pass, sizeof(mydata.pass)));
+    if (ui.clickStr("ap", mydata.owMapApiKey, sizeof(mydata.owMapApiKey)));
+    if (ui.clickStr("ct", mydata.owCity, sizeof(mydata.owCity)));
+    if (ui.clickStr("api_narod", mydata.NarodmoonApi, sizeof(mydata.NarodmoonApi))) {
       md5(mydata.NarodmoonApi);
       Serial.println(mydata.NarodmoonApiMD5);
       //Serial.println(md5str);    
     }
     //if (ui.clickStr("md5_narod", mydata.NarodmoonApiMD5));
-    if (ui.clickStr("id_narod", mydata.NarodmoonID));
+    if (ui.clickStr("id_narod", mydata.NarodmoonID, sizeof(mydata.NarodmoonID)));
     if (ui.clickInt("sens0_narod", mydata.nrd_sens[0]));
     if (ui.clickInt("sens1_narod", mydata.nrd_sens[1]));
     if (ui.clickInt("sens2_narod", mydata.nrd_sens[2]));
@@ -265,9 +262,6 @@ void action(GyverPortal & p) {
       if (ui.click(buf)) mydata.autoshow_select_sec[i + 1] = ui.getInt(buf);
     }
 
-    if (ui.clickStr("txt", buffer)) {
-      // textbuff = textbuffinput;
-    }
     if (ui.clickInt("rad", mydata.mode)) {
       off_effects = 0; on_effects = 0;
       seg_anim_active = false; seg_inited = false;
@@ -289,7 +283,7 @@ void action(GyverPortal & p) {
     if (ui.click("WiFi_List_Select")) {
       ui.copyInt("WiFi_List_Select", scan_list_idx);
      // int num = GPinList(const String& s, const String& list);
-        sprintf_P(mydata.ssid, (PGM_P) F("%S"), GPlistIdx(WiFI_List, scan_list_idx).c_str());
+        strlcpy(mydata.ssid, GPlistIdx(WiFI_List, scan_list_idx).c_str(), sizeof(mydata.ssid));
   }
     if (ui.click("type_sensor0")) mydata.nrd_type_sensor[0] = ui.getInt("type_sensor0");
     if (ui.click("type_sensor1")) mydata.nrd_type_sensor[1] = ui.getInt("type_sensor1");

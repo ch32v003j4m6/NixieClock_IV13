@@ -1,4 +1,49 @@
 
+// v1 -> v2: pass[20] расширен до pass[64], все поля после него сдвинулись на 44 байта
+void migrateV1() {
+  uint8_t* b = (uint8_t*)&mydata;
+  size_t oldTail = offsetof(Data, pass) + 20;
+  size_t newTail = offsetof(Data, owMapApiKey);
+  memmove(b + newTail, b + oldTail, DATA_V1_SIZE - oldTail);
+  memset(b + oldTail, 0, newTail - oldTail);
+  log_add('I', "Settings migrated v1 -> v2");
+}
+
+// Читает /setting.dat в mydata. Возвращает число байт данных в файле или -1.
+// При несовпадении размера читает сколько есть (поля в начале структуры сохраняются).
+int loadSettings() {
+  File f = LittleFS.open("/setting.dat", "r");
+  if (!f) return -1;
+  int size = f.size();
+  int key = f.read();
+  int res = -1;
+  if (key == 'B' && size > 1) {
+    size_t n = min((size_t)(size - 1), sizeof(mydata));
+    if (f.read((uint8_t*)&mydata, n) == n) res = size - 1;
+    if (res == DATA_V1_SIZE) migrateV1();
+  }
+  f.close();
+  return res;
+}
+
+// Защита от мусора после миграции/порчи файла
+void sanitizeSettings() {
+  mydata.ssid[sizeof(mydata.ssid) - 1] = 0;
+  mydata.pass[sizeof(mydata.pass) - 1] = 0;
+  mydata.owMapApiKey[sizeof(mydata.owMapApiKey) - 1] = 0;
+  mydata.owCity[sizeof(mydata.owCity) - 1] = 0;
+  mydata.NTPserver[sizeof(mydata.NTPserver) - 1] = 0;
+  mydata.NarodmoonApi[sizeof(mydata.NarodmoonApi) - 1] = 0;
+  mydata.NarodmoonApiMD5[sizeof(mydata.NarodmoonApiMD5) - 1] = 0;
+  mydata.NarodmoonID[sizeof(mydata.NarodmoonID) - 1] = 0;
+  if (mydata.NTPserver[0] == 0) strcpy(mydata.NTPserver, "pool.ntp.org");
+  if (mydata.GMT < -12 || mydata.GMT > 12) mydata.GMT = 3;
+  if (mydata.lng > 1) mydata.lng = 1;
+  if (mydata.animdots > 2) mydata.animdots = 1;
+  if (mydata.anim_change > 4) mydata.anim_change = 0;
+  if (mydata.autoshow_slots > 6) mydata.autoshow_slots = 0;
+}
+
 void setup() { 
   
   Serial.begin(115200);
@@ -14,23 +59,20 @@ void setup() {
         return;
     }
  
+  // Настройки читаем сами, а не через data.read(): FileData при несовпадении
+  // размера файла молча перезаписывает его текущим (нулевым) содержимым RAM.
   bool need_defaults = false;
-  File file = LittleFS.open("/setting.dat");
-  if(!file){
-    log_add('W', "No settings file, applying defaults");
-    Serial.println("No settings file, applying defaults");
+  int loaded = loadSettings();
+  if (loaded < 0) {
+    log_add('W', "No valid settings file, applying defaults");
     need_defaults = true;
+  } else if (loaded != (int)sizeof(mydata)) {
+    log_add('W', "Settings size %d != %d, migrated", loaded, (int)sizeof(mydata));
+    sanitizeSettings();
+    data.write();  // перезаписываем файл уже с новым размером, сохранив данные
   } else {
-    file.close();
-    FDstat_t stat = data.read();
-    if (stat == FD_READ) {
-      log_add('I', "Settings loaded OK");
-      Serial.println("Settings loaded OK");
-    } else {
-      log_add('W', "Settings read: %d, applying defaults", stat);
-      Serial.print("Settings read: "); Serial.println(stat);
-      need_defaults = true;
-    }
+    log_add('I', "Settings loaded OK");
+    sanitizeSettings();
   }
   if (need_defaults) {
     memset(&mydata, 0, sizeof(mydata));
@@ -44,7 +86,7 @@ void setup() {
     mydata.dots_switch = true;
     mydata.seconds_switch = false;
     for(int i=0; i<7; i++) mydata.dispset[i] = true;
-    data.read();  // creates file with defaults if missing, or overwrites if corrupt
+    data.write();  // сохраняем значения по умолчанию (data.read() затирал их содержимым файла)
   }
 /*
   Serial.println("Data read:");

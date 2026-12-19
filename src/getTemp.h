@@ -43,7 +43,7 @@ void getTemp2(byte i){
     
         SensorsAutoShow[5]+=",";
       //  SensorsAutoShow[5]+="OP ";
-        SensorsAutoShow[5]+=oppressure;
+        SensorsAutoShow[5]+=(int)lround(oppressure * 0.750062); // OWM отдаёт гПа, на дисплей — мм рт. ст.
         SensorsAutoShow[5]+="mHg";
   
         SensorsAutoShow[6]+=",";

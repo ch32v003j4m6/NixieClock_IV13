@@ -5,7 +5,9 @@
 void md5(char * apimd5) {
   unsigned char * hash = MD5::make_hash(apimd5);
   char * md5str = MD5::make_digest(hash, 16);
-  sprintf_P(mydata.NarodmoonApiMD5, (PGM_P) F("%S"), md5str);
+  strlcpy(mydata.NarodmoonApiMD5, md5str, sizeof(mydata.NarodmoonApiMD5));
+  free(hash);   // make_hash/make_digest выделяют память через malloc
+  free(md5str);
 }
 //Функция возврата десятичного представления символа
 uint8_t getCharCode(char symb) {
@@ -74,13 +76,29 @@ void ScanWiFi(){
   WiFi.scanDelete();
 }
 
+// Если SSID в настройках потерян — берём последнюю сеть, которую ESP32 сам хранит в NVS
+// (WiFi.begin(ssid, pass) по умолчанию сохраняет её туда)
+void restoreWiFiFromNVS() {
+  wifi_config_t conf;
+  if (esp_wifi_get_config(WIFI_IF_STA, &conf) != ESP_OK || conf.sta.ssid[0] == 0) return;
+  char s[33], p[65];
+  memcpy(s, conf.sta.ssid, 32); s[32] = 0;
+  memcpy(p, conf.sta.password, 64); p[64] = 0;
+  strlcpy(mydata.ssid, s, sizeof(mydata.ssid));
+  strlcpy(mydata.pass, p, sizeof(mydata.pass));
+  if (strlen(p) >= sizeof(mydata.pass)) log_add('W', "NVS WiFi password too long for settings");
+  data.updateNow();
+  log_add('W', "WiFi credentials restored from NVS: %s", mydata.ssid);
+}
+
 bool initWiFi() { //Функция инициализации wifi
-  if (mydata.ssid == "") { //|| ip==""
+  WiFi.mode(WIFI_STA);
+  if (mydata.ssid[0] == '\0') restoreWiFiFromNVS();
+  if (mydata.ssid[0] == '\0') { // пустой SSID (раньше сравнивался указатель, условие было всегда ложным)
     Serial.println("Не определен SSID ");
     return false;
   }
 
-  WiFi.mode(WIFI_STA);
   ScanWiFi();
   // localIP.fromString(ip.c_str());
   // localGateway.fromString(gateway.c_str());
@@ -126,8 +144,12 @@ void WiFiConnect_APcreate() {
   } else {
     // запускаем точку доступа если нет подключения
     Serial.println("WiFi не подключен, создаем точку");
-    WiFi.mode(WIFI_AP);
+    // AP_STA: точка 13-AP для настройки + STA продолжает попытки подключения
+    // (Task1 повторяет WiFi.begin и сам выключит точку, когда WiFi появится)
+    WiFi.mode(WIFI_AP_STA);
     WiFi.softAP("13-AP");
+    if (mydata.ssid[0]) WiFi.begin(mydata.ssid, mydata.pass);
+    wifi_dc_state = true;
     IPAddress IP = WiFi.softAPIP();
     Serial.print("AP IP address: ");
     Serial.println(IP);
@@ -208,11 +230,10 @@ void AutoShowUpdate(byte i) {
     // Serial.print("Reset"); Serial.println(textbuffer);
     return;
   }
-  if (GPlistIdx(SensorsAutoShowSelect2, mydata.autoshow_select[i]).length() <= 3) {
-    sprintf_P(textbuffer, (PGM_P) F("  %S"), GPlistIdx(SensorsAutoShowSelect2, mydata.autoshow_select[i]).c_str());
-  } else if (GPlistIdx(SensorsAutoShowSelect2, mydata.autoshow_select[i]).length() == 4) {
-    sprintf_P(textbuffer, (PGM_P) F(" %S"), GPlistIdx(SensorsAutoShowSelect2, mydata.autoshow_select[i]).c_str());
-  } else sprintf_P(textbuffer, (PGM_P) F("%S"), GPlistIdx(SensorsAutoShowSelect2, mydata.autoshow_select[i]).c_str());
+  String item = GPlistIdx(SensorsAutoShowSelect2, mydata.autoshow_select[i]);
+  const char* pad = item.length() <= 3 ? "  " : (item.length() == 4 ? " " : "");
+  // snprintf: не больше 6 символов + '\0' (раньше sprintf переполнял textbuffer[7])
+  snprintf(textbuffer, sizeof(textbuffer), "%s%s", pad, item.c_str());
 
   // set_dec_buffer();
 }
@@ -242,7 +263,7 @@ void RunDots() {
           dmooveright = true;
         }
       }
-      dec_buffer[dmoove] |= 0b00001000;
+      dec_buffer[dmoove] |= SEG_DP;
     }
     break;
 
@@ -250,16 +271,16 @@ void RunDots() {
     //Второй режим одновременное мигание в 3 и 4 индикаторе при увеличении на 1 сек
     if ((mydata.display == 0) && timeon) {
       if (second & 0x01) { //если не четная секунда
-        dec_buffer[3] |= 0b00001000;
-        dec_buffer[2] |= 0b00001000;
+        dec_buffer[3] |= SEG_DP;
+        dec_buffer[2] |= SEG_DP;
       }
     }
     break;
   case 2:
     //Третий режим попеременное мигание в 3 и 4 индикаторе при увеличении на 1 сек
     if ((mydata.display == 0) && timeon) {
-      if (second & 0x01) dec_buffer[2] |= 0b00001000;
-      else dec_buffer[3] |= 0b00001000;
+      if (second & 0x01) dec_buffer[2] |= SEG_DP;
+      else dec_buffer[3] |= SEG_DP;
     }
     break;
   }

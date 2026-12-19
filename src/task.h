@@ -57,7 +57,7 @@ void Task1(void * pvParameters) {
         SensorsAutoShow[7] += ",";
         //SensorsAutoShow[7]+="bme280 ";
         SensorsAutoShow[7] += bmetemperature;
-        SensorsAutoShow[7] += "°";
+        SensorsAutoShow[7] += "*"; // '*' рисуется как знак градуса; "°" в UTF-8 занимал 2 индикатора
 
         SensorsAutoShow[8] += ",";
         //SensorsAutoShow[8]+="bme280 ";
@@ -113,7 +113,6 @@ void Task1(void * pvParameters) {
         //Serial.println(SensorsDisplay[f]);
         f++;
       }
-      log_add('D', "Mode %d anim %d off %d on %d", mydata.display, mydata.anim_change, off_effects, on_effects);
     }
 
     if (!ap_show_scroll) {
@@ -241,7 +240,7 @@ void Task1(void * pvParameters) {
     }
 
     //WiFi disconnect monitoring
-    if (WiFi.getMode() == WIFI_STA) {
+    if (WiFi.getMode() & WIFI_STA) { // STA или AP_STA (после softAP режим становится AP_STA)
       if (WiFi.status() != WL_CONNECTED) {
         if (!wifi_dc_state) {
           wifi_dc_state = true;
@@ -250,12 +249,19 @@ void Task1(void * pvParameters) {
           WiFi.softAP("13-AP");
           log_add('W', "WiFi lost, AP started");
         }
+        // Периодически пробуем переподключиться, если никто не настраивает часы через 13-AP
+        if (wifiRetryTimer.isReady() && mydata.ssid[0] && WiFi.softAPgetStationNum() == 0) {
+          log_add('I', "WiFi retry");
+          WiFi.disconnect();
+          WiFi.begin(mydata.ssid, mydata.pass);
+        }
       } else {
         if (wifi_dc_state) {
           wifi_dc_state = false;
           ap_show_scroll = false;
           WiFi.softAPdisconnect(true);
           log_add('I', "WiFi reconnected");
+          cryptoCount = 5; // Task0 в течение ~10 с синхронизирует NTP, погоду и курсы
           timeon = true;
           flip = true;
           timerTIME.start();

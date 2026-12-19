@@ -15,7 +15,7 @@ void getCrypto(){
    usdRubRate = (int)myObject["tether"]["rub"];
 
    SensorsAutoShow[11]+=",";
-   SensorsAutoShow[11]+="B";
+   if (pricebtc < 100000) SensorsAutoShow[11]+="B"; // "B" + 6 цифр не влезает в 6 индикаторов
    SensorsAutoShow[11]+=pricebtc;
 
    SensorsAutoShow[12]+=",";
